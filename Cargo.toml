@@ -1,0 +1,16 @@
+[package]
+name = "socks5x"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+bytes = "1.10.1"
+futures-util = { version = "0.3.31", features = ["sink"] }
+tokio = { version = "1.47.1",  features = ["rt-multi-thread"], optional = true }
+tokio-stream = "0.1.17"
+tokio-util = { version = "0.7.16", features = ["codec"] }
+
+[features]
+default = ["client", "server"]
+client = ["tokio/net"]
+server = ["tokio/net", "tokio/io-util", "tokio/macros"]
