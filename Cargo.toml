@@ -2,6 +2,13 @@
 name = "socks5x"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
+description = "A simple, async SOCKS5 proxy library for Rust"
+repository = "https://github.com/i64/socks5x-rs"
+homepage = "https://github.com/i64/socks5x-rs"
+documentation = "https://docs.rs/socks5x"
+keywords = ["socks5", "proxy", "async", "tokio", "networking"]
+categories = ["network-programming", "asynchronous"]
 
 [dependencies]
 bytes = "1.10.1"
