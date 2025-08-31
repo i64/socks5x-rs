@@ -1,5 +1,8 @@
 # socks5x
 
+[![Documentation](https://docs.rs/socks5x/badge.svg)](https://docs.rs/socks5x/)
+[![crates](https://img.shields.io/crates/v/socks5x.svg)](https://crates.io/crates/socks5x)
+
 A simple, async SOCKS5 proxy library for Rust.
 
 ## Features
