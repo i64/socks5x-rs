@@ -453,6 +453,10 @@ impl SocksSplitable for TcpStream {
 }
 
 /// Trait for validating username/password authentication.
+/// 
+/// Validates the provided username and password credentials.
+///
+/// Returns `true` if the credentials are valid, `false` otherwise.
 pub trait AuthValidator: Send + Sync {
     fn validate(
         &self,
@@ -461,9 +465,11 @@ pub trait AuthValidator: Send + Sync {
     ) -> impl std::future::Future<Output = bool> + Send;
 }
 
-/// Validates the provided username and password credentials.
+
+/// Trait for creating connections to destination addresses in a SOCKS5 server.
 ///
-/// Returns `true` if the credentials are valid, `false` otherwise.
+/// Allows customizing how the SOCKS5 server establishes outbound connections,
+/// such as using different protocols, connection pooling, or proxying.
 pub trait ConnectionCreator: Send + Sync {
     /// Trait for creating connections to destination addresses.
     type Stream: SocksSplitable;

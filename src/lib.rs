@@ -2,7 +2,7 @@
 //! This crate provides both client and server implementations of the SOCKS5 protocol
 //! (RFC 1928) with support for various authentication methods.
 //!
-//! //! # Quick Start
+//! # Quick Start
 //!
 //! ## Client Usage
 //!
