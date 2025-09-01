@@ -1,3 +1,72 @@
+//!
+//! This crate provides both client and server implementations of the SOCKS5 protocol
+//! (RFC 1928) with support for various authentication methods.
+//!
+//! //! # Quick Start
+//!
+//! ## Client Usage
+//!
+//! ```rust,no_run
+//! use socks5x::Socks5Address;
+//! use socks5x::client::Socks5Client;
+//! use tokio::io::{AsyncReadExt, AsyncWriteExt};
+//!
+//! #[tokio::main]
+//! async fn main() -> Result<(), Box<dyn std::error::Error>> {
+//!     let client = Socks5Client::connect(
+//!     "127.0.0.1:1080",
+//!     None // Some(("username".to_string(), "password".to_string())),
+//!     )
+//!     .await?;
+//!
+//!     // Request connection to destination
+//!     let mut stream = client
+//!         .request_connect(Socks5Address::from("httpbin.org"), 80)
+//!         .await?;
+//!
+//!     // Use the stream normally - data is transparently proxied
+//!     let request = "GET /ip HTTP/1.1\r\nHost: httpbin.org\r\nConnection: close\r\n\r\n";
+//!     stream.write_all(request.as_bytes()).await?;
+//!
+//!     let mut response = Vec::new();
+//!     stream.read_to_end(&mut response).await?;
+//!     println!("Response: {}", String::from_utf8_lossy(&response));
+//!
+//!     Ok(())
+//! }
+//! ```
+//!
+//! ## Server Usage
+//!
+//! ```rust,no_run
+//! use std::sync::Arc;
+//!
+//! use socks5x::server::{ClientHandler, DefaultConnectionCreator};
+//! use tokio::net::TcpListener;
+//!
+//! #[tokio::main]
+//! async fn main() -> Result<(), Box<dyn std::error::Error>> {
+//!     let listener = TcpListener::bind("127.0.0.1:1080").await?;
+//!     println!("SOCKS5 proxy server listening on 127.0.0.1:1080");
+//!
+//!     let client_handler = Arc::new(ClientHandler::no_auth(DefaultConnectionCreator));
+//!
+//!     loop {
+//!         let (socket, addr) = listener.accept().await?;
+//!         println!("New client connection from: {}", addr);
+//!         let client_handler = client_handler.clone();
+//!
+//!         tokio::spawn(async move {
+//!             if let Err(e) = client_handler.handle(socket).await {
+//!                 eprintln!("Error handling client {}: {}", addr, e);
+//!             } else {
+//!                 println!("Client {} disconnected", addr);
+//!             }
+//!         });
+//!     }
+//! }
+//! ```
+
 use bytes::{Buf, BufMut, BytesMut};
 use std::fmt::Display;
 use std::io;
@@ -10,7 +79,9 @@ pub mod server;
 
 const SOCKS5_VERSION: u8 = 5;
 const SOCKS5_RESERVED: u8 = 0x00;
+const SOCKS5_USERNAME_AUTH_VER: u8 = 0x01;
 
+/// SOCKS5 command types as defined in RFC 1928.
 enum Socks5Command {
     Connect = 0x01,
     Bind = 0x02,
@@ -33,40 +104,50 @@ impl TryFrom<u8> for Socks5Command {
     }
 }
 
-#[derive(Debug, PartialEq)]
-enum Scoks5Status {
+/// SOCKS5 response status codes as defined in RFC 1928.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum Socks5Status {
+    /// Request granted.
     RequestGranted = 0x00,
+    /// General SOCKS server failure.
     GeneralFailure = 0x01,
+    /// Connection not allowed by ruleset.
     ConnectionNotAllowed = 0x02,
+    /// Network unreachable.
     NetworkUnreachable = 0x03,
+    /// Host unreachable.
     HostUnreachable = 0x04,
+    /// Connection refused.
     ConnectionRefused = 0x05,
+    /// TTL expired.
     TtlExpired = 0x06,
+    /// Command not supported.
     CommandNotSupported = 0x07,
+    /// Address type not supported.
     AddressTypeNotSupported = 0x08,
 }
 
-impl TryFrom<u8> for Scoks5Status {
+impl TryFrom<u8> for Socks5Status {
     type Error = io::Error;
 
     fn try_from(value: u8) -> Result<Self, Self::Error> {
         match value {
-            v if v == Scoks5Status::RequestGranted as u8 => Ok(Scoks5Status::RequestGranted),
-            v if v == Scoks5Status::GeneralFailure as u8 => Ok(Scoks5Status::GeneralFailure),
-            v if v == Scoks5Status::ConnectionNotAllowed as u8 => {
-                Ok(Scoks5Status::ConnectionNotAllowed)
+            v if v == Socks5Status::RequestGranted as u8 => Ok(Socks5Status::RequestGranted),
+            v if v == Socks5Status::GeneralFailure as u8 => Ok(Socks5Status::GeneralFailure),
+            v if v == Socks5Status::ConnectionNotAllowed as u8 => {
+                Ok(Socks5Status::ConnectionNotAllowed)
             }
-            v if v == Scoks5Status::NetworkUnreachable as u8 => {
-                Ok(Scoks5Status::NetworkUnreachable)
+            v if v == Socks5Status::NetworkUnreachable as u8 => {
+                Ok(Socks5Status::NetworkUnreachable)
             }
-            v if v == Scoks5Status::HostUnreachable as u8 => Ok(Scoks5Status::HostUnreachable),
-            v if v == Scoks5Status::ConnectionRefused as u8 => Ok(Scoks5Status::ConnectionRefused),
-            v if v == Scoks5Status::TtlExpired as u8 => Ok(Scoks5Status::TtlExpired),
-            v if v == Scoks5Status::CommandNotSupported as u8 => {
-                Ok(Scoks5Status::CommandNotSupported)
+            v if v == Socks5Status::HostUnreachable as u8 => Ok(Socks5Status::HostUnreachable),
+            v if v == Socks5Status::ConnectionRefused as u8 => Ok(Socks5Status::ConnectionRefused),
+            v if v == Socks5Status::TtlExpired as u8 => Ok(Socks5Status::TtlExpired),
+            v if v == Socks5Status::CommandNotSupported as u8 => {
+                Ok(Socks5Status::CommandNotSupported)
             }
-            v if v == Scoks5Status::AddressTypeNotSupported as u8 => {
-                Ok(Scoks5Status::AddressTypeNotSupported)
+            v if v == Socks5Status::AddressTypeNotSupported as u8 => {
+                Ok(Socks5Status::AddressTypeNotSupported)
             }
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -76,7 +157,6 @@ impl TryFrom<u8> for Scoks5Status {
     }
 }
 
-#[derive(Debug)]
 enum Socks5AddressType {
     IPv4 = 0x01,
     Domain = 0x03,
@@ -99,11 +179,37 @@ impl TryFrom<u8> for Socks5AddressType {
     }
 }
 
+/// Address types supported by the SOCKS5 protocol.
+///
+/// SOCKS5 supports three types of destination addresses: IPv4 addresses,
+/// IPv6 addresses, and domain names. Domain names are resolved by the
+/// SOCKS5 server, allowing clients to connect to hosts without knowing
+/// their IP addresses.
+///
+/// # Examples
+///
+/// ```rust
+/// use socks5x::Socks5Address;
+/// use std::net::{Ipv4Addr, Ipv6Addr};
+///
+/// // From string literals
+/// let addr1 = Socks5Address::from("example.com");
+/// let addr2 = Socks5Address::from("192.168.1.1");
+/// let addr3 = Socks5Address::from("2001:db8::1");
+///
+/// // From IP addresses
+/// let addr4 = Socks5Address::IPv4(Ipv4Addr::new(127, 0, 0, 1));
+/// let addr5 = Socks5Address::IPv6(Ipv6Addr::LOCALHOST);
+/// let addr6 = Socks5Address::Domain("github.com".to_string());
+/// ```
 /// Address types supported by SOCKS5 protocol.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum Socks5Address {
+    /// IPv4 address.
     IPv4(Ipv4Addr),
+    /// Domain name to be resolved by the SOCKS5 server.
     Domain(String),
+    /// IPv6 address.
     IPv6(Ipv6Addr),
 }
 
@@ -126,6 +232,7 @@ impl From<&str> for Socks5Address {
         }
     }
 }
+
 impl Socks5Address {
     /// Encodes address to SOCKS5 wire format.
     fn to_bytes(&self, buf: &mut BytesMut) {
@@ -212,20 +319,24 @@ impl Display for Socks5Address {
         }
     }
 }
-
 struct Socks5Response {
-    response: Scoks5Status,
+    response: Socks5Status,
     address: Socks5Address,
     port: u16,
 }
-
 pub struct Socks5Request {
     command: Socks5Command,
     address: Socks5Address,
     port: u16,
 }
 
-#[derive(PartialEq)]
+/// Authentication methods supported by SOCKS5.
+///
+/// SOCKS5 supports various authentication methods as defined in RFC 1928
+/// and related RFCs. This library currently implements NoAuth and
+/// UsernamePassword methods, with the other variants provided for
+/// completeness and future extensibility.
+#[derive(Clone, PartialEq)]
 enum AuthMethod {
     /// No authentication (0x00)
     NoAuth = 0x00,
@@ -247,11 +358,54 @@ enum AuthMethod {
     Json = 0x09,
 }
 
+impl Display for AuthMethod {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = match self {
+            AuthMethod::NoAuth => "NoAuth",
+            AuthMethod::Gssapi => "Gssapi",
+            AuthMethod::UsernamePassword => "UsernamePassword",
+            AuthMethod::Chap => "Chap",
+            AuthMethod::Cram => "Cram",
+            AuthMethod::Ssl => "Ssl",
+            AuthMethod::Nds => "Nds",
+            AuthMethod::Maf => "Maf",
+            AuthMethod::Json => "Json",
+        };
+        write!(f, "{}", name)
+    }
+}
+impl TryFrom<u8> for AuthMethod {
+    type Error = io::Error;
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            v if v == Self::NoAuth as u8 => Ok(Self::NoAuth),
+            v if v == Self::Gssapi as u8 => Ok(Self::Gssapi),
+            v if v == Self::UsernamePassword as u8 => Ok(Self::UsernamePassword),
+            v if v == Self::Chap as u8 => Ok(Self::Chap),
+            v if v == Self::Cram as u8 => Ok(Self::Cram),
+            v if v == Self::Ssl as u8 => Ok(Self::Ssl),
+            v if v == Self::Nds as u8 => Ok(Self::Nds),
+            v if v == Self::Maf as u8 => Ok(Self::Maf),
+            v if v == Self::Json as u8 => Ok(Self::Json),
+            v => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Unknown auth method {v}"),
+            )),
+        }
+    }
+}
+
 fn decode_res<S>(src: &mut BytesMut) -> io::Result<Option<(S, Socks5Address, u16)>>
 where
     S: TryFrom<u8>,
     std::io::Error: From<<S as TryFrom<u8>>::Error>,
 {
+    //   +----+-----+-------+------+----------+----------+
+    //   |VER | CMD |  RSV  | ATYP | DST.ADDR | DST.PORT |
+    //   +----+-----+-------+------+----------+----------+
+    //   | 1  |  1  | X'00' |  1   | Variable |    2     |
+    //   +----+-----+-------+------+----------+----------+
+
     if src.len() < 4 {
         return Ok(None);
     }

@@ -1,12 +1,13 @@
 use socks5x::Socks5Address;
-use socks5x::server::{ScoksSplitable, handle_client_custom_connector};
+use socks5x::server::{ClientHandler, ConnectionCreator, SocksSplitable};
 use std::io;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 enum DataDirection {
     Read,
     Write,
@@ -124,37 +125,16 @@ impl AsyncWrite for LoggingWriter {
     }
 }
 
-struct LoggingStream {
-    inner: TcpStream,
-    target: String,
-}
-
-impl ScoksSplitable for LoggingStream {
-    fn split_for_socks(
-        self,
-    ) -> io::Result<(
-        Box<dyn AsyncRead + Unpin + Send>,
-        Box<dyn AsyncWrite + Unpin + Send>,
-    )> {
-        println!("Splitting connection to {} for data logging", self.target);
-        let (read, write) = self.inner.into_split();
-
-        let logging_reader =
-            LoggingReader::new(Box::new(read), self.target.clone(), DataDirection::Read);
-
-        let logging_writer =
-            LoggingWriter::new(Box::new(write), self.target.clone(), DataDirection::Write);
-
-        Ok((Box::new(logging_reader), Box::new(logging_writer)))
-    }
-}
-
 fn hex_dump(data: &[u8]) -> String {
     if data.is_empty() {
         return String::new();
     }
 
-    let preview: String = data.iter().take(16).map(|b| format!("{:02x} ", b)).collect();
+    let preview: String = data
+        .iter()
+        .take(16)
+        .map(|b| format!("{:02x} ", b))
+        .collect();
 
     let ascii: String = data
         .iter()
@@ -180,42 +160,67 @@ fn log_data(target: &str, direction: &DataDirection, data: &[u8]) {
     );
 }
 
-async fn enhanced_logging_connector(
-    address: Socks5Address,
-    port: u16,
-) -> io::Result<LoggingStream> {
-    let target = format!("{}:{}", address, port);
-    println!("🔗 Establishing connection to: {}", target);
-
-    let stream = match TcpStream::connect(&target).await {
-        Ok(stream) => {
-            println!("Successfully connected to {}", target);
-            stream
-        }
-        Err(e) => {
-            println!("Failed to connect to {}: {}", target, e);
-            return Err(e);
-        }
-    };
-
-    Ok(LoggingStream {
-        inner: stream,
-        target,
-    })
+struct LoggingStream {
+    inner: TcpStream,
+    target: String,
 }
 
+impl SocksSplitable for LoggingStream {
+    fn split_for_socks(
+        self,
+    ) -> io::Result<(
+        Box<dyn AsyncRead + Unpin + Send>,
+        Box<dyn AsyncWrite + Unpin + Send>,
+    )> {
+        println!("Splitting connection to {} for data logging", self.target);
+        let (read, write) = self.inner.into_split();
+
+        let logging_reader =
+            LoggingReader::new(Box::new(read), self.target.clone(), DataDirection::Read);
+
+        let logging_writer =
+            LoggingWriter::new(Box::new(write), self.target.clone(), DataDirection::Write);
+
+        Ok((Box::new(logging_reader), Box::new(logging_writer)))
+    }
+}
+struct LoggedCreator;
+
+impl ConnectionCreator for LoggedCreator {
+    type Stream = LoggingStream;
+    async fn create_stream(&self, address: Socks5Address, port: u16) -> io::Result<Self::Stream> {
+        let target = format!("{}:{}", address, port);
+        println!("🔗 Establishing connection to: {}", target);
+
+        let stream = match TcpStream::connect(&target).await {
+            Ok(stream) => {
+                println!("Successfully connected to {}", target);
+                stream
+            }
+            Err(e) => {
+                println!("Failed to connect to {}: {}", target, e);
+                return Err(e);
+            }
+        };
+
+        Ok(LoggingStream {
+            inner: stream,
+            target,
+        })
+    }
+}
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = TcpListener::bind("127.0.0.1:1080").await?;
     println!("SOCKS5 proxy with data logging listening on 127.0.0.1:1080");
-
+    let client_handler = Arc::new(ClientHandler::no_auth(LoggedCreator));
     loop {
         let (socket, addr) = listener.accept().await?;
         println!("New client connection from: {}", addr);
+        let client_handler = client_handler.clone();
 
         tokio::spawn(async move {
-            if let Err(e) = handle_client_custom_connector(socket, enhanced_logging_connector).await
-            {
+            if let Err(e) = client_handler.handle(socket).await {
                 eprintln!("Error handling client {}: {}", addr, e);
             } else {
                 println!("Client {} disconnected", addr);
